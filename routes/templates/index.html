@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Fuel Route Optimizer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem; background:#0f172a; color:#e2e8f0; }
+  h1 { margin: 0 0 1rem; font-size: 1.25rem; }
+  form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  input { padding: 0.5rem 0.75rem; border-radius: 6px; border: 1px solid #334155; background:#1e293b; color:#e2e8f0; min-width:220px; }
+  button { padding: 0.5rem 1rem; border-radius: 6px; border:0; background:#3b82f6; color:white; font-weight:600; cursor:pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  #map { height: 60vh; border-radius: 8px; }
+  #summary { margin-top: 1rem; padding: 1rem; background:#1e293b; border-radius:8px; }
+  table { width:100%; border-collapse: collapse; margin-top:0.5rem; font-size: 0.9rem; }
+  th, td { padding: 0.4rem; border-bottom: 1px solid #334155; text-align:left; }
+  .err { color:#fca5a5; }
+</style>
+</head>
+<body>
+<h1>Fuel Route Optimizer</h1>
+<form id="f">
+  <input id="start" placeholder="Start (e.g. Chicago, IL)" value="Chicago, IL" required />
+  <input id="finish" placeholder="Finish (e.g. Houston, TX)" value="Houston, TX" required />
+  <button type="submit">Optimize route</button>
+</form>
+<div id="map"></div>
+<div id="summary"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map('map').setView([39.5, -98.35], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; OpenStreetMap', maxZoom: 19,
+}).addTo(map);
+
+let layer = L.layerGroup().addTo(map);
+
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button');
+  const summary = document.getElementById('summary');
+  btn.disabled = true; summary.innerHTML = 'Computing...';
+  layer.clearLayers();
+  try {
+    const resp = await fetch('/api/route/', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        start_location: document.getElementById('start').value,
+        finish_location: document.getElementById('finish').value,
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || 'Request failed');
+
+    // route polyline (GeoJSON [lng,lat] -> Leaflet [lat,lng])
+    const latlngs = data.route_geometry.map(([lng,lat]) => [lat, lng]);
+    L.polyline(latlngs, {color:'#3b82f6', weight:4}).addTo(layer);
+    L.marker([data.start.lat, data.start.lng]).bindPopup('Start: '+data.start.label).addTo(layer);
+    L.marker([data.finish.lat, data.finish.lng]).bindPopup('Finish: '+data.finish.label).addTo(layer);
+    data.fuel_stops.forEach(s => {
+      L.circleMarker([s.lat, s.lng], {radius:8, color:'#22c55e', fillColor:'#22c55e', fillOpacity:0.9})
+        .bindPopup(`<b>${s.name}</b><br>${s.city}, ${s.state}<br>$${s.price.toFixed(3)}/gal<br>Mile ${s.distance_from_start_miles}`)
+        .addTo(layer);
+    });
+    map.fitBounds(L.polyline(latlngs).getBounds(), {padding:[20,20]});
+
+    summary.innerHTML = `
+      <div><b>Distance:</b> ${data.total_distance_miles.toLocaleString()} mi
+       &nbsp;&nbsp;<b>Total fuel cost:</b> $${data.total_fuel_cost.toLocaleString()}
+       &nbsp;&nbsp;<b>Gallons:</b> ${data.total_gallons}</div>
+      <table><thead><tr><th>#</th><th>Station</th><th>City</th><th>Mile</th><th>$/gal</th><th>Segment cost</th></tr></thead>
+      <tbody>${data.fuel_stops.map((s,i)=>`<tr><td>${i+1}</td><td>${s.name}</td><td>${s.city}, ${s.state}</td><td>${s.distance_from_start_miles}</td><td>$${s.price.toFixed(3)}</td><td>$${s.segment_cost.toFixed(2)}</td></tr>`).join('')}</tbody></table>
+    `;
+  } catch (err) {
+    summary.innerHTML = `<div class="err">${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
